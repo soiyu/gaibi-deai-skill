@@ -56,7 +56,7 @@
   - `pass`（`bool`）：综合 AI 倾向分处于安全人工区间且无重度 AI 段落时为 `true`；
   - `recommended_action`：`publish_ok`（直接放行，严禁再改）/ `rewrite_once_or_manual`（轻度疑似，未改过可整块精修 1 轮，已改过则只手改）/ `rewrite_once`（显著 AI，整块单轮精修 1 次）；
   - `max_cloud_rewrites`：`0`（已达安全线）或 `1`（最多 1 轮，严禁无限重抽）；
-  - `safe_band`：`{ pass_max_pct, borderline_max_pct, current_pct, zone, label, explanation }`（经实测对照校准后网文默认安全线 `≤ 28%`、公众号默认 `≤ 25%`、显著 AI 警戒线 `≥ 45%`，由服务端热配置统一校准）。
+  - `safe_band`：`{ pass_max_pct, borderline_max_pct, current_pct, zone, label, explanation }`（经实测对照校准后网文默认安全线 `≤ 28%`、公众号默认 `≤ 35%`、显著 AI 警戒线 `≥ 45%`，由服务端热配置统一校准）。
 
 ### 2.5 提交异步去 AI 味精修任务：`POST /api/v1/rewrite`
 **请求体**：

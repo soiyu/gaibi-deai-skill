@@ -63,7 +63,7 @@ python scripts/gaibi_api.py auth --status --json
 ```bash
 python scripts/gaibi_api.py check --scene <novel|gzh> --input <文件路径>
 ```
-> 接口会返回服务端实时校准的 **`pass`、`recommended_action` 与 `safe_band`（可控安全放行分数线：网文默认 `≤ 28%`、公众号默认 `≤ 25%`、显著 AI 警戒线 `≥ 45%`）**：
+> 接口会返回服务端实时校准的 **`pass`、`recommended_action` 与 `safe_band`（可控安全放行分数线：网文默认 `≤ 28%`、公众号默认 `≤ 35%`、显著 AI 警戒线 `≥ 45%`）**：
 > - 改笔深层检测较外部主流检测更严格，处于安全放行区间即对应主流检测正常人工水平；
 > - **只要 `pass: true`（`recommended_action: "publish_ok"`），必须立即停止并直接交付，严禁为了追求 `0%` 再调 `rewrite`！**
 > - `check` 仅用于改前摸底或改后单次复检（至多各 1 次），**严禁把检测结果当作 while 循环条件去反复驱动 `rewrite`**。
