@@ -34,35 +34,26 @@
 
 ---
 
-## ⚡ 30 秒极速上手
+## ⚡ 3 句话极速上手（通用所有主流 AI Agent）
 
-### 方式一：WorkBuddy / 腾讯 SkillHub / OpenClaw（零命令行，纯对话接入）
-1. 在技能市场搜索安装 **`gaibi-deai-skill`**（不配 Key 即可直接离线润稿）；
-2. （推荐解锁云端专训模型）打开 **[改笔 API 与 Skill 中心](https://no.aishownow.cn/?ref=WORKBUDDY&utm_source=skill_readme&utm_medium=quickstart#apikey)** 注册领取 **150 体验积分**（自动填入渠道码 `WORKBUDDY` / `SKILLHUB` / `CLAWHUB`）并点击「+ 创建新密钥」；
-3. 直接在聊天框对助手说：
+**已全面支持**：`WorkBuddy` · `腾讯 SkillHub` · `Claude Code` · `Google Antigravity` · `OpenAI Codex` · `OpenClaw / ClawHub` · `Cursor` · `Trae` 及任意支持标准 `SKILL.md` 的 AI Agent。
+
+无需敲终端命令、无需改环境变量，依次把下面 **3 句话** 发给你的 Agent 即可：
+
+1. **安装一句话**（国内网络可改用 Gitee 镜像 `https://gitee.com/soi_yu/gaibi-deai-skill`）：
+   ```text
+   帮我安装改笔去 AI 味 Skill：https://github.com/soiyu/gaibi-deai-skill
+   ```
+2. **配置一句话**（先前往 **[改笔 API 与 Skill 中心](https://no.aishownow.cn/?ref=GITHUB&utm_source=skill_readme&utm_medium=quickstart#apikey)** 免费领 **150 体验积分**并新建密钥；暂不配 Key 也可先免费使用 L0 离线模式）：
    ```text
    帮我绑定改笔 API Key：sk-gb-粘贴你的密钥
    ```
-4. 随后一句话即可调用：
+3. **使用一句话**（支持网文 `novel` / 公众号 `gzh` / 视频口播 `video`，超 4,000 字自动预检并安全分块）：
    ```text
-   用改笔云端精修帮我把《第03章.md》去 AI 味，锁定人名「林默、苏晴」，改完把官网红绿对照链接发我。
+   用改笔去 AI 味帮我精修《第03章.md》，锁定人名「林默、苏晴」，改完把官网红绿对照链接发我。
    ```
 
-### 方式二：Claude Code / Antigravity / Codex
-```bash
-# 1. 克隆到全局或当前写作项目技能目录
-git clone https://github.com/soiyu/gaibi-deai-skill.git ~/.claude/skills/gaibi-deai-skill
-
-# 2.（可选）绑定个人 API Key（加密权限保存在 ~/.gaibi/credentials.json，绝不污染小说 Git 仓库）
-python ~/.claude/skills/gaibi-deai-skill/scripts/gaibi_api.py auth --save-key sk-gb-你的密钥
-
-# 3. 本地离线扫描（免 Key）或云端专训改写（已绑 Key）
-python ~/.claude/skills/gaibi-deai-skill/scripts/scan_local.py --scene novel --input chapter01.md
-python ~/.claude/skills/gaibi-deai-skill/scripts/gaibi_api.py rewrite --scene novel --locked "林默" --backup --input chapter01.md --output chapter01_clean.md
-```
-
-### 方式三：Cursor 编辑器
-将 [`cursor-rules/chinese-deai.mdc`](cursor-rules/chinese-deai.mdc) 复制到项目 `.cursor/rules/` 目录即可在写作与改稿时自动加载「四锁三镜去味法」。
+> **开源双源地址**：GitHub `https://github.com/soiyu/gaibi-deai-skill` ｜ Gitee 国内高速镜像 `https://gitee.com/soi_yu/gaibi-deai-skill`
 
 ---
 
