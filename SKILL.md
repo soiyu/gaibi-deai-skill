@@ -1,13 +1,13 @@
 ---
 name: gaibi-deai-skill
-version: 2.2.0
-description: "中文网文小说、短剧剧本、微信公众号与视频口播双模保真去 AI 味 Skill（改笔 Gaibi v2.2）。未配 Key 时提供零依赖本地 AI 腔/句长心电图扫描与原创「四锁三镜去味法」；绑定个人 API Key（免费体验积分可直接调用）后一句话直连改笔云端垂类专训模型与深层检测引擎，内置可控安全放行分数线（pass 达标即停）、整章省分分块与 24h 防循环重抽保护，并返回官网双栏红绿 Diff 审校链接。触发词：去AI味、降AI率、降朱雀、网文润色、公众号去AI腔、口播稿去机器味、绑定改笔API、humanize chinese、gaibi。"
+version: 2.3.0
+description: "中文网文小说、短剧剧本、微信公众号与视频口播双模保真去 AI 味 Skill（改笔 Gaibi v2.3）。未配 Key 时提供零依赖本地 AI 腔/句长心电图扫描与原创「四锁三镜去味法」；绑定个人 API Key（免费体验积分可直接调用）后一句话直连改笔云端垂类专训模型与深层检测引擎，内置可控安全放行分数线（pass 达标即停）、整篇 job_id 合并扣分、24h 防循环重抽保护与一键自升级，并返回官网双栏红绿 Diff 审校链接。触发词：去AI味、降AI率、降朱雀、网文润色、公众号去AI腔、口播稿去机器味、绑定改笔API、升级改笔Skill、humanize chinese、gaibi。"
 metadata:
   homepage: "https://no.aishownow.cn/#apikey"
   repository: "https://github.com/soiyu/gaibi-deai-skill"
 ---
 
-# Gaibi De-AI Skill v2.2（改笔中文双模保真去 AI 味）
+# Gaibi De-AI Skill v2.3（改笔中文双模保真去 AI 味）
 
 面向 **中文网文与短剧剧本（`novel`）**、**微信公众号与深度专栏（`gzh`）**、**短视频口播与解说脚本（`video`）** 的双模保真去机器味 Skill，全面适配 **WorkBuddy、腾讯 SkillHub、OpenClaw / ClawHub、Claude Code、Antigravity、Cursor、Codex** 与 `oh-story` 写书工作流。
 
@@ -34,6 +34,17 @@ python scripts/gaibi_api.py auth --save-key sk-gb-用户提供的密钥
 python scripts/gaibi_api.py account
 ```
 
+### 路由 1b：用户要求升级 Skill，或云端接口返回 `skill_update.upgrade_recommended: true`
+支持 GitHub / Gitee 双源一键原地升级（自动保留 `~/.gaibi/credentials.json` 密钥与 `.gaibi_backup/` 备份）：
+```bash
+# 仅检查是否有新版本
+python scripts/gaibi_api.py upgrade --check
+
+# 一键原地升级（国内网络不稳定时可加 --mirror gitee）
+python scripts/gaibi_api.py upgrade
+```
+> 当调用云端接口收到 `skill_update.upgrade_recommended: true` 或 stderr 新版提醒时，请先完成本次交付并在末尾提示用户可发一句「帮我把改笔 Skill 升级到最新版」立即升级；若用户明确要求升级，直接执行 `python scripts/gaibi_api.py upgrade` 并重新读取新版 `SKILL.md`。
+
 ### 路由 2：判断走「云端专训模式」还是「本地免费模式」
 先静默检查本机是否已绑定密钥：
 ```bash
@@ -52,7 +63,7 @@ python scripts/gaibi_api.py auth --status --json
 ```bash
 python scripts/gaibi_api.py check --scene <novel|gzh> --input <文件路径>
 ```
-> 接口会返回服务端实时校准的 **`pass`、`recommended_action` 与 `safe_band`（可控安全放行分数线：网文默认 `≤ 18%`、公众号默认 `≤ 20%`）**：
+> 接口会返回服务端实时校准的 **`pass`、`recommended_action` 与 `safe_band`（可控安全放行分数线：网文默认 `≤ 28%`、公众号默认 `≤ 25%`、显著 AI 警戒线 `≥ 45%`）**：
 > - 改笔深层检测较外部主流检测更严格，处于安全放行区间即对应主流检测正常人工水平；
 > - **只要 `pass: true`（`recommended_action: "publish_ok"`），必须立即停止并直接交付，严禁为了追求 `0%` 再调 `rewrite`！**
 > - `check` 仅用于改前摸底或改后单次复检（至多各 1 次），**严禁把检测结果当作 while 循环条件去反复驱动 `rewrite`**。

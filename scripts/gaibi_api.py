@@ -20,22 +20,31 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
+import subprocess
 import sys
+import tempfile
 import time
 from typing import Any, Dict, List, Optional, Tuple
 import urllib.error
 import urllib.request
+import zipfile
 
 from scan_local import backup_file, read_text_safe
 
+SKILL_VERSION = "2.3.0"
 DEFAULT_BASE_URL = "https://no.aishownow.cn/api/v1"
+DEFAULT_SKILL_LATEST_URL = "https://no.aishownow.cn/api/public/skill-latest"
+SKILL_REPO_GITHUB = "https://github.com/soiyu/gaibi-deai-skill"
+SKILL_REPO_GITEE = "https://gitee.com/soi_yu/gaibi-deai-skill"
 DEFAULT_WEB_SIGNUP = "https://no.aishownow.cn/?utm_source=skill&utm_medium=cli&utm_campaign=gaibi_deai_v2#apikey"
 MAX_SINGLE_CHUNK_CHARS = 4000
 TARGET_CHUNK_MIN = 2800
 TARGET_CHUNK_MAX = 3600
 SHORT_CHUNK_WARN_CHARS = 200
 REROLL_GUARD_WINDOW_SEC = 86400
+_UPDATE_NOTICE_SHOWN = False
 
 
 def _ensure_utf8_stdio() -> None:
@@ -142,6 +151,63 @@ class GaibiAPIError(Exception):
         self.payload = payload or {}
 
 
+def _parse_semver(ver: str) -> Optional[Tuple[int, int, int]]:
+    clean = ver.strip().lower().lstrip("v")
+    if not clean:
+        return None
+    clean = re.split(r"[-+]", clean, maxsplit=1)[0]
+    parts = clean.split(".")
+    if not parts or len(parts) > 4:
+        return None
+    nums: List[int] = []
+    for p in parts[:3]:
+        if not p.isdigit():
+            return None
+        nums.append(int(p))
+    while len(nums) < 3:
+        nums.append(0)
+    return (nums[0], nums[1], nums[2])
+
+
+def _is_version_older(current: str, latest: str) -> bool:
+    c = _parse_semver(current)
+    l = _parse_semver(latest)
+    return bool(c is not None and l is not None and c < l)
+
+
+def _derive_skill_latest_url(base_url: str) -> str:
+    clean = (base_url or DEFAULT_BASE_URL).strip().rstrip("/")
+    if clean.endswith("/api/v1"):
+        return clean[:-3] + "/public/skill-latest"
+    return DEFAULT_SKILL_LATEST_URL
+
+
+def _maybe_print_skill_update_notice(parsed: Dict[str, Any], resp_headers: Any = None) -> None:
+    global _UPDATE_NOTICE_SHOWN
+    if _UPDATE_NOTICE_SHOWN:
+        return
+    upd = parsed.get("skill_update") if isinstance(parsed, dict) else None
+    if isinstance(upd, dict) and upd.get("upgrade_recommended"):
+        _UPDATE_NOTICE_SHOWN = True
+        cur = upd.get("current_version") or SKILL_VERSION
+        latest = upd.get("latest_version") or "最新版"
+        msg = upd.get("message") or f"发现改笔 Skill 新版本 v{latest}（当前 v{cur}）。"
+        cmd = upd.get("upgrade_command") or "python scripts/gaibi_api.py upgrade"
+        print(f"\n[改笔 Skill 升级提醒] {msg}", file=sys.stderr)
+        print(f"  -> 一键原地升级: {cmd}", file=sys.stderr)
+        return
+    if resp_headers is not None:
+        flag = str(resp_headers.get("X-Gaibi-Skill-Upgrade", "")).strip().lower()
+        latest = str(resp_headers.get("X-Gaibi-Skill-Latest", "")).strip()
+        if flag == "true" and latest:
+            _UPDATE_NOTICE_SHOWN = True
+            print(
+                f"\n[改笔 Skill 升级提醒] 当前版本 v{SKILL_VERSION} 已有新版 v{latest}，"
+                "建议执行 `python scripts/gaibi_api.py upgrade` 一键升级。",
+                file=sys.stderr,
+            )
+
+
 def api_request(
     method: str,
     path: str,
@@ -155,7 +221,8 @@ def api_request(
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Accept": "application/json",
-        "User-Agent": "gaibi-deai-skill/2.2",
+        "User-Agent": f"gaibi-deai-skill/{SKILL_VERSION}",
+        "X-Gaibi-Skill-Version": SKILL_VERSION,
     }
     if body is not None:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -165,7 +232,9 @@ def api_request(
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
-            return json.loads(raw) if raw.strip() else {}
+            parsed = json.loads(raw) if raw.strip() else {}
+            _maybe_print_skill_update_notice(parsed, resp.headers)
+            return parsed
     except urllib.error.HTTPError as err:
         raw_err = ""
         try:
@@ -825,8 +894,259 @@ def cmd_rewrite(args: argparse.Namespace) -> int:
     return 0
 
 
+def _skill_root_dir() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def _read_installed_version(skill_root: Path) -> str:
+    pkg = skill_root / "package.json"
+    if pkg.is_file():
+        try:
+            ver = str(json.loads(pkg.read_text(encoding="utf-8")).get("version") or "").strip()
+            if ver:
+                return ver
+        except Exception:
+            pass
+    return SKILL_VERSION
+
+
+def _fetch_latest_skill_meta(base_url: str, timeout: int = 15) -> Dict[str, Any]:
+    url = _derive_skill_latest_url(base_url)
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/json",
+            "User-Agent": f"gaibi-deai-skill/{SKILL_VERSION}",
+            "X-Gaibi-Skill-Version": SKILL_VERSION,
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return json.loads(raw) if raw.strip() else {}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _run_git(cmd: List[str], cwd: Optional[Path] = None, timeout: int = 60) -> Tuple[bool, str]:
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(cwd) if cwd else None,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+        out = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
+        return proc.returncode == 0, out.strip()
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _overlay_skill_tree(src_root: Path, dst_root: Path) -> int:
+    excludes = {".git", ".gaibi_backup", "__pycache__", "dist_channels"}
+    copied = 0
+    for item in src_root.rglob("*"):
+        rel = item.relative_to(src_root)
+        if any(part in excludes for part in rel.parts) or item.suffix == ".pyc":
+            continue
+        target = dst_root / rel
+        if item.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(item, target)
+            copied += 1
+    return copied
+
+
+def _download_zip_and_extract(zip_url: str, extract_dir: Path, timeout: int = 45) -> Optional[Path]:
+    req = urllib.request.Request(
+        zip_url,
+        headers={"User-Agent": f"gaibi-deai-skill/{SKILL_VERSION}"},
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        blob = resp.read()
+    if len(blob) < 256 or not blob.startswith(b"PK"):
+        return None
+    zip_path = extract_dir / "skill.zip"
+    zip_path.write_bytes(blob)
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        zf.extractall(extract_dir / "unpacked")
+    unpacked = extract_dir / "unpacked"
+    if (unpacked / "SKILL.md").is_file() and (unpacked / "scripts" / "gaibi_api.py").is_file():
+        return unpacked
+    for child in unpacked.iterdir():
+        if child.is_dir() and (child / "SKILL.md").is_file() and (child / "scripts" / "gaibi_api.py").is_file():
+            return child
+    return None
+
+
+def cmd_upgrade(args: argparse.Namespace) -> int:
+    _, cred_base, _ = load_credentials()
+    base_url = (args.base_url or cred_base or DEFAULT_BASE_URL).rstrip("/")
+    skill_root = _skill_root_dir()
+    current_ver = _read_installed_version(skill_root)
+    meta = _fetch_latest_skill_meta(base_url)
+    latest_ver = str(meta.get("latest_version") or "").strip()
+    repo_github = str(meta.get("repo_github") or SKILL_REPO_GITHUB).rstrip("/")
+    repo_gitee = str(meta.get("repo_gitee") or SKILL_REPO_GITEE).rstrip("/")
+    zip_github = str(meta.get("zip_github") or f"{repo_github}/archive/refs/heads/main.zip")
+    zip_gitee = str(meta.get("zip_gitee") or f"{repo_gitee}/repository/archive/main.zip")
+
+    upgrade_needed = bool(latest_ver and _is_version_older(current_ver, latest_ver))
+    if args.check:
+        out = {
+            "ok": bool(meta.get("ok", False)),
+            "current_version": current_ver,
+            "latest_version": latest_ver or current_ver,
+            "upgrade_recommended": upgrade_needed,
+            "install_dir": str(skill_root),
+            "install_type": "git" if (skill_root / ".git").exists() else "folder",
+            "repo_github": repo_github,
+            "repo_gitee": repo_gitee,
+            "highlights": meta.get("highlights") or [],
+        }
+        if args.json:
+            print(json.dumps(out, ensure_ascii=False, indent=2))
+        else:
+            if not meta.get("ok"):
+                print(f"[版本检查失败] 当前本地版本 v{current_ver}，无法连接版本接口: {meta.get('error')}", file=sys.stderr)
+                return 1
+            if upgrade_needed:
+                print(f"[发现新版本] 本地 v{current_ver} -> 最新 v{latest_ver}（安装目录: {skill_root}）")
+                for hl in out["highlights"]:
+                    print(f"  - {hl}")
+                print("  -> 执行一键升级: python scripts/gaibi_api.py upgrade")
+            else:
+                print(f"✓ 当前改笔 Skill 已是最新版本 v{current_ver}（云端最新 v{latest_ver or current_ver}）。")
+        return 0
+
+    if latest_ver and not upgrade_needed and not args.force:
+        out = {
+            "ok": True,
+            "upgraded": False,
+            "current_version": current_ver,
+            "latest_version": latest_ver,
+            "install_dir": str(skill_root),
+            "message": "already_up_to_date",
+        }
+        if args.json:
+            print(json.dumps(out, ensure_ascii=False, indent=2))
+        else:
+            print(f"✓ 当前改笔 Skill 已是最新版本 v{current_ver}，无需升级（如需强制重新同步请加 --force）。")
+        return 0
+
+    if args.mirror == "github":
+        git_urls = [f"{repo_github}.git"]
+        zip_urls = [zip_github]
+    elif args.mirror == "gitee":
+        git_urls = [f"{repo_gitee}.git"]
+        zip_urls = [zip_gitee, zip_github]
+    else:
+        git_urls = [f"{repo_github}.git", f"{repo_gitee}.git"]
+        zip_urls = [zip_github, zip_gitee]
+
+    method_used = ""
+    errors_seen: List[str] = []
+    has_git = shutil.which("git") is not None
+
+    # Strategy 1: Native git fast-forward pull when installed via git clone
+    if (skill_root / ".git").exists() and has_git:
+        ok_dirty, dirty_out = _run_git(["git", "status", "--porcelain"], cwd=skill_root, timeout=15)
+        if ok_dirty and dirty_out.strip() and not args.force:
+            msg = "检测到本地 Skill 目录存在未提交改动，为避免覆盖你的修改，请清理后重试或改用 --force 强制覆盖。"
+            if args.json:
+                print(json.dumps({"ok": False, "code": "DIRTY_WORKTREE", "detail": msg}, ensure_ascii=False, indent=2))
+            else:
+                print(f"[升级中止] {msg}", file=sys.stderr)
+            return 1
+
+        candidates = (["origin"] if args.mirror == "auto" else []) + git_urls
+        for remote in candidates:
+            ok_pull, pull_out = _run_git(["git", "pull", "--ff-only", remote, "main"], cwd=skill_root, timeout=60)
+            if ok_pull:
+                method_used = f"git_pull:{remote}"
+                break
+            errors_seen.append(f"git pull {remote}: {pull_out[:200]}")
+
+    # Strategy 2: Shallow git clone into temp dir + safe file overlay (works anonymously on both GitHub & Gitee)
+    if not method_used and has_git:
+        with tempfile.TemporaryDirectory(prefix="gaibi_skill_upg_") as td:
+            clone_dir = Path(td) / "repo"
+            for gurl in git_urls:
+                if clone_dir.exists():
+                    shutil.rmtree(clone_dir, ignore_errors=True)
+                ok_cl, cl_out = _run_git(
+                    ["git", "clone", "--depth", "1", "--branch", "main", gurl, str(clone_dir)],
+                    timeout=60,
+                )
+                if ok_cl and (clone_dir / "SKILL.md").is_file() and (clone_dir / "scripts" / "gaibi_api.py").is_file():
+                    _overlay_skill_tree(clone_dir, skill_root)
+                    method_used = f"git_overlay:{gurl}"
+                    break
+                errors_seen.append(f"git clone {gurl}: {cl_out[:200]}")
+
+    # Strategy 3: Pure-Python ZIP download overlay (zero git dependency)
+    if not method_used:
+        with tempfile.TemporaryDirectory(prefix="gaibi_skill_zip_") as td:
+            for zurl in zip_urls:
+                try:
+                    extracted = _download_zip_and_extract(zurl, Path(td))
+                    if extracted is not None:
+                        _overlay_skill_tree(extracted, skill_root)
+                        method_used = f"zip_overlay:{zurl}"
+                        break
+                    errors_seen.append(f"zip {zurl}: 非有效 ZIP 压缩包")
+                except Exception as exc:
+                    errors_seen.append(f"zip {zurl}: {exc}")
+
+    if not method_used:
+        err_payload = {
+            "ok": False,
+            "code": "UPGRADE_FAILED",
+            "current_version": current_ver,
+            "latest_version": latest_ver,
+            "errors": errors_seen,
+            "repo_github": repo_github,
+            "repo_gitee": repo_gitee,
+        }
+        if args.json:
+            print(json.dumps(err_payload, ensure_ascii=False, indent=2))
+        else:
+            print("[改笔 Skill 升级失败] 所有镜像源均未能完成拉取：", file=sys.stderr)
+            for e in errors_seen:
+                print(f"  - {e}", file=sys.stderr)
+            print(f"  -> 可尝试指定国内镜像: python scripts/gaibi_api.py upgrade --mirror gitee", file=sys.stderr)
+        return 1
+
+    new_ver = _read_installed_version(skill_root)
+    res_out = {
+        "ok": True,
+        "upgraded": new_ver != current_ver or bool(args.force),
+        "previous_version": current_ver,
+        "current_version": new_ver,
+        "latest_version": latest_ver or new_ver,
+        "method": method_used,
+        "install_dir": str(skill_root),
+        "credentials_preserved": True,
+    }
+    if args.json:
+        print(json.dumps(res_out, ensure_ascii=False, indent=2))
+    else:
+        print(
+            f"✓ 改笔 Skill 升级完成：v{current_ver} -> v{new_ver}（方式: {method_used} | 目录: {skill_root}）\n"
+            "  - 本地 API Key (~/.gaibi/credentials.json) 与 .gaibi_backup/ 备份已完好保留。"
+        )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="Gaibi Open API v1 CLI for AI Agents (zero dependencies).")
+    ap = argparse.ArgumentParser(description=f"Gaibi Open API v1 CLI v{SKILL_VERSION} for AI Agents (zero dependencies).")
     ap.add_argument("--base-url", help="Override API base URL (default: https://no.aishownow.cn/api/v1)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -836,6 +1156,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_auth.add_argument("--clear", action="store_true", help="Remove saved API Key from ~/.gaibi/credentials.json")
     p_auth.add_argument("--json", action="store_true", help="Output JSON")
     p_auth.set_defaults(func=cmd_auth)
+
+    p_upg = sub.add_parser("upgrade", help="Check or self-upgrade gaibi-deai-skill in place (GitHub / Gitee dual-mirror)")
+    p_upg.add_argument("--check", action="store_true", help="Only check whether a newer Skill version is available")
+    p_upg.add_argument("--mirror", choices=["auto", "github", "gitee"], default="auto", help="Preferred mirror source (default: auto)")
+    p_upg.add_argument("--force", action="store_true", help="Force re-sync even if version already matches")
+    p_upg.add_argument("--json", action="store_true", help="Output JSON")
+    p_upg.set_defaults(func=cmd_upgrade)
 
     p_acc = sub.add_parser("account", help="Query available points, concurrency, and daily check quota")
     p_acc.add_argument("--json", action="store_true", help="Output JSON")

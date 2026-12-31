@@ -8,6 +8,7 @@
 - **认证请求头**（二选一）：
   - `Authorization: Bearer sk-gb-<40位十六进制>`（推荐）
   - `X-API-Key: sk-gb-<40位十六进制>`
+- **Skill 版本检测与自动提醒**：客户端每次请求携带 `User-Agent: gaibi-deai-skill/<ver>` 与 `X-Gaibi-Skill-Version: <ver>`。若客户端低于服务端最新推荐版本（可通过 `GET /api/public/skill-latest` 免鉴权查询），后端会在响应头附带 `X-Gaibi-Skill-Latest`、`X-Gaibi-Skill-Upgrade: true`，并在 `/account`、`/estimate`、`/check`、`/rewrite` 响应体内附带 `skill_update` 对象（含 `upgrade_command` 与 GitHub/Gitee 双源地址），供客户端通过 `python scripts/gaibi_api.py upgrade` 一键原地升级。
 - **权限隔离说明**：`sk-gb-...` 个人密钥仅可访问 `/api/v1/*` 下的去 AI 味精修与检测接口，与官网密码修改、支付订单及后台管理完全物理隔离；用户在官网 `https://no.aishownow.cn/#apikey` 点击「作废」后毫秒级断流。
 - **免费体验积分支持**：新用户注册赠 `100` 体验积分（填写渠道专属邀请码 `WORKBUDDY` / `SKILLHUB` / `CLAWHUB` / `GITHUB` 额外多领 `50` 体验积分，合计 `150` 分，72 小时内有效），可直接通过个人 API Key 调用。
 - **统一并发约定**：全等级普通账号（免费版 / Plus / Pro）单账号同时在途（`queued` + `running`）API 改写任务统一上限为 **`1` 篇**；超长章节请通过 `scripts/gaibi_api.py rewrite` 自动串行分块提交。
@@ -55,7 +56,7 @@
   - `pass`（`bool`）：综合 AI 倾向分处于安全人工区间且无重度 AI 段落时为 `true`；
   - `recommended_action`：`publish_ok`（直接放行，严禁再改）/ `rewrite_once_or_manual`（轻度疑似，未改过可整块精修 1 轮，已改过则只手改）/ `rewrite_once`（显著 AI，整块单轮精修 1 次）；
   - `max_cloud_rewrites`：`0`（已达安全线）或 `1`（最多 1 轮，严禁无限重抽）；
-  - `safe_band`：`{ pass_max_pct, borderline_max_pct, current_pct, zone, label, explanation }`（网文默认安全线 `≤ 18%`、公众号默认 `≤ 20%`、显著 AI 警戒线 `≥ 40%`，由服务端热配置统一校准）。
+  - `safe_band`：`{ pass_max_pct, borderline_max_pct, current_pct, zone, label, explanation }`（经实测对照校准后网文默认安全线 `≤ 28%`、公众号默认 `≤ 25%`、显著 AI 警戒线 `≥ 45%`，由服务端热配置统一校准）。
 
 ### 2.5 提交异步去 AI 味精修任务：`POST /api/v1/rewrite`
 **请求体**：
