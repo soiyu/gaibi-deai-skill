@@ -155,7 +155,7 @@ def api_request(
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Accept": "application/json",
-        "User-Agent": "gaibi-deai-skill/2.1",
+        "User-Agent": "gaibi-deai-skill/2.2",
     }
     if body is not None:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -432,11 +432,21 @@ def cmd_check(args: argparse.Namespace) -> int:
         return 0
 
     lim = res.get("limits", {})
+    sb = res.get("safe_band") or {}
+    is_pass = bool(res.get("pass"))
+    rec_act = res.get("recommended_action") or ("publish_ok" if is_pass else "rewrite_once")
+    max_rw = res.get("max_cloud_rewrites", 0 if is_pass else 1)
     v_title = res.get("verdict_title") or res.get("verdict_label") or res.get("verdict_level")
     print(
         f"[改笔云端深层检测] 引擎={res.get('engine')} | 结论={v_title} ({res.get('verdict_level')}) | "
         f"综合AI风险={res.get('ai_risk_pct')}% | 重度AI段={res.get('hard_ai_ratio')}% | 疑似AI段={res.get('suspected_ratio')}% | 自然人类段={res.get('human_ratio')}%"
     )
+    if sb:
+        pass_tag = "PASS（安全人工区间，直接放行，无需调用 rewrite）" if is_pass else f"未达安全线（建议操作={rec_act}，云端最多精修 {max_rw} 轮，禁止循环重抽）"
+        print(
+            f"  - 可控分数线判定: {pass_tag} | "
+            f"安全线 ≤ {sb.get('pass_max_pct')}% / 轻度疑似 {sb.get('pass_max_pct')}%~{sb.get('borderline_max_pct')}% / 显著AI ≥ {sb.get('borderline_max_pct')}%"
+        )
     print(
         f"  - 切片窗口: {res.get('window_count', '-')} 段 | 高频套话命中: {res.get('cliche_count', 0)} 处 | "
         f"今日剩余检测: {lim.get('remaining_today', '-')}/{lim.get('per_day', '-')} 次"
@@ -508,6 +518,9 @@ def cmd_rewrite(args: argparse.Namespace) -> int:
 
     locked_terms = [x.strip() for x in (args.locked or "").replace("，", ",").replace("、", ",").split(",") if x.strip()]
     chunks = build_chunks(raw_text, args.scene)
+    job_id = (args.job_id or "").strip()[:64]
+    if not job_id:
+        job_id = f"job_{hashlib.sha256(f'{args.scene}:{stripped_input}'.encode('utf-8')).hexdigest()[:16]}"
 
     # Pre-check local resumable cache AND 24h anti-reroll guard BEFORE preflight /estimate.
     chunk_plan: List[Dict[str, Any]] = []
@@ -599,7 +612,7 @@ def cmd_rewrite(args: argparse.Namespace) -> int:
                 "/estimate",
                 api_key,
                 base_url,
-                {"scene": args.scene, "chunks": uncached_texts},
+                {"scene": args.scene, "chunks": uncached_texts, "job_id": job_id},
             )
             est["uncached_chunks"] = len(uncached_texts)
             est["cached_chunks"] = len(chunks) - len(uncached_texts)
@@ -683,6 +696,7 @@ def cmd_rewrite(args: argparse.Namespace) -> int:
                     "paragraph_mode": args.paragraph_mode,
                     "locked_terms": locked_terms,
                     "text": chunk_body,
+                    "job_id": job_id,
                     "idempotency_key": f"skill_{sig}" if not args.allow_reroll else f"skill_{sig}_{int(time.time())}",
                 },
             )
@@ -768,6 +782,7 @@ def cmd_rewrite(args: argparse.Namespace) -> int:
 
     summary_payload = {
         "ok": True,
+        "job_id": job_id,
         "scene": args.scene,
         "intensity": args.intensity,
         "chunk_count": len(chunks),
@@ -842,6 +857,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rw.add_argument("--locked", help="Comma-separated locked proper nouns (e.g. '林默,青冥剑')")
     p_rw.add_argument("--backup", action="store_true", help="Backup input file to .gaibi_backup/ before rewriting")
     p_rw.add_argument("--dry-run", action="store_true", help="Only run preflight /estimate without submitting task")
+    p_rw.add_argument("--job-id", help="Optional whole-manuscript job ID so multi-chunk calls bill by combined total length")
     p_rw.add_argument("--no-cache", action="store_true", help="Bypass local resumable chunk cache")
     p_rw.add_argument("--allow-reroll", action="store_true", help="Explicit user override to re-run cloud rewrite on already-rewritten text (NEVER set automatically by Agents)")
     p_rw.add_argument("--timeout", type=int, default=300, help="Max wait seconds per chunk (default: 300)")

@@ -1,4 +1,4 @@
-# AGENTS.md — Universal Agent Instructions for Gaibi De-AI Skill v2.1
+# AGENTS.md — Universal Agent Instructions for Gaibi De-AI Skill v2.2
 
 This repository provides a dual-mode Chinese De-AI Agent Skill (`SKILL.md`) for webnovels/short dramas (`novel`), WeChat Official Accounts (`gzh`), and video voiceover scripts (`video`):
 
@@ -7,6 +7,7 @@ This repository provides a dual-mode Chinese De-AI Agent Skill (`SKILL.md`) for 
    - Check `python scripts/gaibi_api.py auth --status --json` (or save a user-provided `sk-gb-...` key via `python scripts/gaibi_api.py auth --save-key <KEY>`).
    - When configured, prefer `python scripts/gaibi_api.py rewrite` / `check` against `https://no.aishownow.cn/api/v1` and always surface the returned `review_url` (`https://no.aishownow.cn/#diff/tsk_...`).
    - When unconfigured, never fail: run `python scripts/scan_local.py --backup`, apply the Four-Locks & Three-Lenses methodology (`references/deai-four-locks-and-cases.md`), and re-run `scan_local.py` after editing.
-3. **Strict Anti-Reroll & Anti-Fragmentation Guardrails (MUST OBEY)**:
-   - **Never chase "100% human" via reroll loops**: Statistical AI detectors naturally fluctuate on human writing. Run cloud `rewrite` **at most 1 round per chapter** (prefer `--intensity deep` once); NEVER loop `check -> rewrite -> check`, NEVER run `standard` + `light` side-by-side on the same snippet, and NEVER pass `--allow-reroll` without explicit user confirmation.
+3. **Strict Controllable Score-Band, Anti-Reroll & Anti-Fragmentation Guardrails (MUST OBEY)**:
+   - **Obey `check`'s calibrated `pass` & `safe_band`**: `/api/v1/check` returns `pass`, `recommended_action`, and `safe_band.pass_max_pct` (default `<=18%` novel / `<=20%` gzh, hot-calibrated by backend because Gaibi's deep scorer is stricter than external detectors). **If `pass: true` (`publish_ok`), STOP and deliver immediately—NEVER chase 0% / "100% human"!**
+   - **Hard 1-round cloud cap**: Even when `pass: false`, run cloud `rewrite` **at most 1 round per chapter** (prefer `--intensity deep` once); NEVER loop `check -> rewrite -> check`, NEVER run `standard` + `light` side-by-side on the same snippet, and NEVER pass `--allow-reroll` without explicit user confirmation.
    - **Never split into tiny <300-char snippets**: Cloud billing rounds up per 100 chars and short isolated sentences lose context. Always submit full chapters or contiguous 1,000–3,500 char scenes (`gaibi_api.py` safely chunks >4,000 chars); polish minor localized sentences via `review_url` or free local L0 mode instead.

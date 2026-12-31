@@ -11,7 +11,7 @@
 - **权限隔离说明**：`sk-gb-...` 个人密钥仅可访问 `/api/v1/*` 下的去 AI 味精修与检测接口，与官网密码修改、支付订单及后台管理完全物理隔离；用户在官网 `https://no.aishownow.cn/#apikey` 点击「作废」后毫秒级断流。
 - **免费体验积分支持**：新用户注册赠 `100` 体验积分（填写渠道专属邀请码 `WORKBUDDY` / `SKILLHUB` / `CLAWHUB` / `GITHUB` 额外多领 `50` 体验积分，合计 `150` 分，72 小时内有效），可直接通过个人 API Key 调用。
 - **统一并发约定**：全等级普通账号（免费版 / Plus / Pro）单账号同时在途（`queued` + `running`）API 改写任务统一上限为 **`1` 篇**；超长章节请通过 `scripts/gaibi_api.py rewrite` 自动串行分块提交。
-- **省分分块与防重抽规范**：计费按**每 100 字向上取整**（不足 100 字按 100 字起扣），单次推荐提交 **1,000–3,500 字**整块正文（`< 200` 字时 `/estimate` 与 `/rewrite` 会附带 `billing_tip` 省分提醒）；统计类 AI 检测器存在正常波动，**严禁 Agent 为追求 100% 纯人工而把文本拆成几十个字循环重抽或切换档位多跑对比**。
+- **整篇任务合并计费与防重抽规范**：同一篇多块调用传入相同 `job_id` 时，后端会**按该任务组累计整体总字数扣分**（消除分块边界重复向上取整损耗，单组支持 24 小时内最多 60 块 / 10 万字）；无 `job_id` 的独立调用按每 100 字向上取整计费（`< 200` 字附带 `billing_tip` 提醒）。同时，平台深层检测为自研校准模型参考分，并不等同外部平台真实分数，处于可控安全放行区间即直接放行，**严禁 Agent 无限循环重抽**。
 
 ---
 
@@ -26,22 +26,23 @@
 - `gzh`（别名 `gaibi-gzh`）：微信公众号 / 深度专栏无损排版精修（原位锁定 Markdown 标题、粗体、引用、列表与 Emoji）
 - `video`（别名 `gaibi-video`）：短视频口播 / 解说词精修（保留互动称呼、圈层热词与朗读气口）
 
-### 2.3 提交前积分预估（支持多块批量预检）：`POST /api/v1/estimate`
+### 2.3 提交前积分预估（支持多块整篇合并计费预检）：`POST /api/v1/estimate`
 **请求体**：
 ```json
 {
   "scene": "novel",
+  "job_id": "job_ch03_optional",
   "chunks": ["第一块正文...", "第二块正文..."]
 }
 ```
 **响应重点字段**：
-- `points_estimated`：预计总消耗积分（按每块字数每 100 字向上取整累加）
+- `points_estimated`：预计总消耗积分（按所有分块**合并后的整体总字数**计费；传入已有 `job_id` 时自动扣除该任务组已计费字数，仅返回增量补扣分）
 - `effective_available`：考虑账号余额与当前 API Key `points_limit` 后的实际可用积分
 - `affordable`：`true` / `false`
 - `reason`：不可负担时的原因码（`INSUFFICIENT_POINTS` / `KEY_LIMIT_EXCEEDED` / `API_TRIAL_POINTS_DISABLED`）及对应的 `topup_url` / `manage_url`。
 - `billing_tip`（可选）：当存在 `< 200` 字的极短分块时自动返回的省分与上下文连贯性提醒。
 
-### 2.4 云端深层 AI 味检测：`POST /api/v1/check`
+### 2.4 云端深层 AI 味检测（含可控安全分数线）：`POST /api/v1/check`
 **请求体**：
 ```json
 {
@@ -50,6 +51,11 @@
 }
 ```
 - 不消耗改写积分，按账号每日配额计次（免费账号默认 `10` 次/天，会员或充值用户默认 `100` 次/天；24 小时内完全相同文本命中缓存不重复扣次）。
+- **可控分数线与自动止损字段**（供 Agent 直接读取判定，无需猜测阈值）：
+  - `pass`（`bool`）：综合 AI 倾向分处于安全人工区间且无重度 AI 段落时为 `true`；
+  - `recommended_action`：`publish_ok`（直接放行，严禁再改）/ `rewrite_once_or_manual`（轻度疑似，未改过可整块精修 1 轮，已改过则只手改）/ `rewrite_once`（显著 AI，整块单轮精修 1 次）；
+  - `max_cloud_rewrites`：`0`（已达安全线）或 `1`（最多 1 轮，严禁无限重抽）；
+  - `safe_band`：`{ pass_max_pct, borderline_max_pct, current_pct, zone, label, explanation }`（网文默认安全线 `≤ 18%`、公众号默认 `≤ 20%`、显著 AI 警戒线 `≥ 40%`，由服务端热配置统一校准）。
 
 ### 2.5 提交异步去 AI 味精修任务：`POST /api/v1/rewrite`
 **请求体**：
@@ -60,6 +66,7 @@
   "intensity": "deep",
   "paragraph_mode": "smart",
   "locked_terms": ["林默", "青冥剑"],
+  "job_id": "job_ch03_a1b2c3d4",
   "idempotency_key": "skill_ch03_chunk1",
   "text": "10 ~ 4,000 字待精修正文"
 }

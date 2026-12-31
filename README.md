@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🪶 Gaibi De-AI Skill v2.1 · 中文网文 / 公众号 / 口播双模保真去 AI 味 Skill
+# 🪶 Gaibi De-AI Skill v2.2 · 中文网文 / 公众号 / 口播双模保真去 AI 味 Skill
 
 **离线免 Key 即享「四锁三镜去味法 + 本地句长心电图扫描」；绑定个人 API Key（免费体验积分可直接调用）一句话直连改笔云端垂类专训模型 + 网页双栏红绿 Diff 台。**
 
