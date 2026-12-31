@@ -34,6 +34,8 @@ DEFAULT_WEB_SIGNUP = "https://no.aishownow.cn/?utm_source=skill&utm_medium=cli&u
 MAX_SINGLE_CHUNK_CHARS = 4000
 TARGET_CHUNK_MIN = 2800
 TARGET_CHUNK_MAX = 3600
+SHORT_CHUNK_WARN_CHARS = 200
+REROLL_GUARD_WINDOW_SEC = 86400
 
 
 def _ensure_utf8_stdio() -> None:
@@ -153,7 +155,7 @@ def api_request(
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Accept": "application/json",
-        "User-Agent": "gaibi-deai-skill/2.0",
+        "User-Agent": "gaibi-deai-skill/2.1",
     }
     if body is not None:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -452,12 +454,53 @@ def _chunk_cache_file(sig: str) -> Path:
     return cdir / f"rw_{sig}.json"
 
 
+def _body_history_file(body_sig: str) -> Path:
+    cdir = _cache_dir()
+    cdir.mkdir(parents=True, exist_ok=True)
+    return cdir / f"body_{body_sig}.json"
+
+
+def _load_recent_body_history(body_sig: str) -> Optional[Dict[str, Any]]:
+    fp = _body_history_file(body_sig)
+    if not fp.is_file():
+        return None
+    try:
+        obj = json.loads(fp.read_text(encoding="utf-8"))
+        ts = float(obj.get("ts") or 0)
+        if ts > 0 and (time.time() - ts) <= REROLL_GUARD_WINDOW_SEC:
+            return obj
+    except Exception:
+        return None
+    return None
+
+
+def _save_body_history(body_sig: str, payload: Dict[str, Any]) -> None:
+    try:
+        _body_history_file(body_sig).write_text(
+            json.dumps(payload, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+
 def cmd_rewrite(args: argparse.Namespace) -> int:
     api_key, base_url = _require_key_or_guide(args.base_url)
     raw_text = read_text_safe(args.input)
-    if not raw_text.strip():
+    stripped_input = raw_text.strip()
+    if not stripped_input:
         print("待改写正文为空", file=sys.stderr)
         return 1
+
+    short_warning: Optional[str] = None
+    if len(stripped_input) < SHORT_CHUNK_WARN_CHARS:
+        short_warning = (
+            f"当前提交仅 {len(stripped_input)} 字（不足 {SHORT_CHUNK_WARN_CHARS} 字）。改笔按每 100 字向上取整计费，"
+            "过短片段既增加单字成本又缺少上下文连贯性；建议合并相邻段落至 1,000~3,500 字整块提交，"
+            "局部几十个字微调请直接使用网页对照台或本地 L0 模式。"
+        )
+        if not args.json:
+            print(f"[省分与质量提示] {short_warning}", file=sys.stderr)
 
     backup_path: Optional[str] = None
     if args.backup and args.input:
@@ -466,8 +509,7 @@ def cmd_rewrite(args: argparse.Namespace) -> int:
     locked_terms = [x.strip() for x in (args.locked or "").replace("，", ",").replace("、", ",").split(",") if x.strip()]
     chunks = build_chunks(raw_text, args.scene)
 
-    # Pre-check local resumable cache BEFORE preflight /estimate so resuming an interrupted
-    # multi-chunk chapter only requires balance for the remaining uncached chunks!
+    # Pre-check local resumable cache AND 24h anti-reroll guard BEFORE preflight /estimate.
     chunk_plan: List[Dict[str, Any]] = []
     uncached_texts: List[str] = []
     for idx, (chunk_body, trail_sep) in enumerate(chunks, start=1):
@@ -483,21 +525,55 @@ def cmd_rewrite(args: argparse.Namespace) -> int:
             sort_keys=True,
         )
         sig = hashlib.sha256(sig_raw.encode("utf-8")).hexdigest()[:24]
+        body_sig = hashlib.sha256(f"{args.scene}\x00{chunk_body.strip()}".encode("utf-8")).hexdigest()[:24]
         cache_fp = _chunk_cache_file(sig)
         cached_obj: Optional[Dict[str, Any]] = None
-        if not args.no_cache and cache_fp.is_file():
+        if not args.no_cache and not args.allow_reroll and cache_fp.is_file():
             try:
                 parsed_cache = json.loads(cache_fp.read_text(encoding="utf-8"))
                 if parsed_cache.get("result_text"):
                     cached_obj = parsed_cache
             except Exception:
                 cached_obj = None
+
+        if cached_obj is None and not args.dry_run and not args.allow_reroll:
+            prev = _load_recent_body_history(body_sig)
+            if prev is not None:
+                msg = (
+                    f"检测到第 {idx}/{len(chunks)} 块文本近 24 小时内已由改笔云端精修过"
+                    f"（上次 task_id={prev.get('task_id') or '-'}，档位={prev.get('intensity') or '-'}）。"
+                    "统计类 AI 检测器存在正常波动，并不存在绝对 100% 纯人工，严禁自动循环重抽或切换档位多跑对比烧分！"
+                    "如需局部微调请直接打开上次网页对照链接手改，或使用本地 L0「四锁三镜去味法」免费润色；"
+                    "仅当用户本人明确要求再次云端重跑时，方可显式附加 --allow-reroll。"
+                )
+                if args.json:
+                    print(
+                        json.dumps(
+                            {
+                                "ok": False,
+                                "code": "REROLL_BLOCKED",
+                                "detail": msg,
+                                "previous_task_id": prev.get("task_id"),
+                                "previous_intensity": prev.get("intensity"),
+                                "previous_review_url": prev.get("review_url"),
+                            },
+                            ensure_ascii=False,
+                            indent=2,
+                        )
+                    )
+                else:
+                    print(f"[防重抽拦截：REROLL_BLOCKED] {msg}", file=sys.stderr)
+                    if prev.get("review_url"):
+                        print(f"  -> 打开上次双栏红绿对照台手改: {prev.get('review_url')}", file=sys.stderr)
+                return 4
+
         chunk_plan.append(
             {
                 "idx": idx,
                 "body": chunk_body,
                 "trail_sep": trail_sep,
                 "sig": sig,
+                "body_sig": body_sig,
                 "cache_fp": cache_fp,
                 "cached": cached_obj,
             }
@@ -572,6 +648,7 @@ def cmd_rewrite(args: argparse.Namespace) -> int:
         chunk_body = str(item["body"])
         trail_sep = str(item["trail_sep"])
         sig = str(item["sig"])
+        body_sig = str(item["body_sig"])
         cache_fp = item["cache_fp"]
         cached = item["cached"]
         chunk_title = base_title if len(chunks) == 1 else f"{base_title} (分段 {idx}/{len(chunks)})"
@@ -606,7 +683,7 @@ def cmd_rewrite(args: argparse.Namespace) -> int:
                     "paragraph_mode": args.paragraph_mode,
                     "locked_terms": locked_terms,
                     "text": chunk_body,
-                    "idempotency_key": f"skill_{sig}",
+                    "idempotency_key": f"skill_{sig}" if not args.allow_reroll else f"skill_{sig}_{int(time.time())}",
                 },
             )
         except GaibiAPIError as err:
@@ -669,6 +746,17 @@ def cmd_rewrite(args: argparse.Namespace) -> int:
             )
         except Exception:
             pass
+        _save_body_history(
+            body_sig,
+            {
+                "task_id": tid,
+                "scene": args.scene,
+                "intensity": args.intensity,
+                "review_url": completed_task.get("review_url") or rev_url,
+                "chars": len(chunk_body),
+                "ts": time.time(),
+            },
+        )
 
         results.append(res_txt + (trail_sep if idx < len(chunks) else ""))
 
@@ -694,6 +782,8 @@ def cmd_rewrite(args: argparse.Namespace) -> int:
         "review_urls": review_urls,
         "primary_review_url": review_urls[0] if review_urls else None,
     }
+    if short_warning:
+        summary_payload["short_chunk_warning"] = short_warning
     if not args.output:
         summary_payload["result_text"] = merged_text.rstrip("\n")
 
@@ -753,6 +843,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rw.add_argument("--backup", action="store_true", help="Backup input file to .gaibi_backup/ before rewriting")
     p_rw.add_argument("--dry-run", action="store_true", help="Only run preflight /estimate without submitting task")
     p_rw.add_argument("--no-cache", action="store_true", help="Bypass local resumable chunk cache")
+    p_rw.add_argument("--allow-reroll", action="store_true", help="Explicit user override to re-run cloud rewrite on already-rewritten text (NEVER set automatically by Agents)")
     p_rw.add_argument("--timeout", type=int, default=300, help="Max wait seconds per chunk (default: 300)")
     p_rw.add_argument("--json", action="store_true", help="Output structured JSON")
     p_rw.set_defaults(func=cmd_rewrite)

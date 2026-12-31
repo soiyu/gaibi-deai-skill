@@ -11,6 +11,7 @@
 - **权限隔离说明**：`sk-gb-...` 个人密钥仅可访问 `/api/v1/*` 下的去 AI 味精修与检测接口，与官网密码修改、支付订单及后台管理完全物理隔离；用户在官网 `https://no.aishownow.cn/#apikey` 点击「作废」后毫秒级断流。
 - **免费体验积分支持**：新用户注册赠 `100` 体验积分（填写渠道专属邀请码 `WORKBUDDY` / `SKILLHUB` / `CLAWHUB` / `GITHUB` 额外多领 `50` 体验积分，合计 `150` 分，72 小时内有效），可直接通过个人 API Key 调用。
 - **统一并发约定**：全等级普通账号（免费版 / Plus / Pro）单账号同时在途（`queued` + `running`）API 改写任务统一上限为 **`1` 篇**；超长章节请通过 `scripts/gaibi_api.py rewrite` 自动串行分块提交。
+- **省分分块与防重抽规范**：计费按**每 100 字向上取整**（不足 100 字按 100 字起扣），单次推荐提交 **1,000–3,500 字**整块正文（`< 200` 字时 `/estimate` 与 `/rewrite` 会附带 `billing_tip` 省分提醒）；统计类 AI 检测器存在正常波动，**严禁 Agent 为追求 100% 纯人工而把文本拆成几十个字循环重抽或切换档位多跑对比**。
 
 ---
 
@@ -38,6 +39,7 @@
 - `effective_available`：考虑账号余额与当前 API Key `points_limit` 后的实际可用积分
 - `affordable`：`true` / `false`
 - `reason`：不可负担时的原因码（`INSUFFICIENT_POINTS` / `KEY_LIMIT_EXCEEDED` / `API_TRIAL_POINTS_DISABLED`）及对应的 `topup_url` / `manage_url`。
+- `billing_tip`（可选）：当存在 `< 200` 字的极短分块时自动返回的省分与上下文连贯性提醒。
 
 ### 2.4 云端深层 AI 味检测：`POST /api/v1/check`
 **请求体**：
