@@ -33,12 +33,13 @@ import zipfile
 
 from scan_local import backup_file, read_text_safe
 
-SKILL_VERSION = "2.3.0"
+SKILL_VERSION = "2.3.1"
 DEFAULT_BASE_URL = "https://no.aishownow.cn/api/v1"
 DEFAULT_SKILL_LATEST_URL = "https://no.aishownow.cn/api/public/skill-latest"
 SKILL_REPO_GITHUB = "https://github.com/soiyu/gaibi-deai-skill"
 SKILL_REPO_GITEE = "https://gitee.com/soi_yu/gaibi-deai-skill"
 DEFAULT_WEB_SIGNUP = "https://no.aishownow.cn/?utm_source=skill&utm_medium=cli&utm_campaign=gaibi_deai_v2#apikey"
+MIN_INPUT_CHARS = 50
 MAX_SINGLE_CHUNK_CHARS = 4000
 TARGET_CHUNK_MIN = 2800
 TARGET_CHUNK_MAX = 3600
@@ -369,11 +370,33 @@ def build_chunks(text: str, scene: str) -> List[Tuple[str, str]]:
         cur_len = sum(len(x) for x in cur_parts) + sum(len(x) for x in cur_seps[:-1])
 
     flush()
+
+    # Balance tiny trailing chunk (< MIN_INPUT_CHARS) so multi-chunk chapters never hit 400 TEXT_TOO_SHORT
+    if len(chunks) >= 2 and len(chunks[-1][0].strip()) < MIN_INPUT_CHARS:
+        prev_body, prev_sep = chunks[-2]
+        last_body, last_sep = chunks[-1]
+        merged = prev_body + prev_sep + last_body
+        if len(merged) <= MAX_SINGLE_CHUNK_CHARS:
+            chunks[-2] = (merged, last_sep)
+            chunks.pop()
+        else:
+            mid = len(merged) // 2
+            split_at = merged.rfind("\n", MIN_INPUT_CHARS, mid + 300)
+            if split_at < MIN_INPUT_CHARS or len(merged) - split_at < MIN_INPUT_CHARS:
+                split_at = mid
+            left_body = merged[:split_at].rstrip()
+            right_body = merged[split_at:].lstrip()
+            sep_between = merged[len(left_body) : len(merged) - len(right_body)] or "\n\n"
+            if len(left_body) >= MIN_INPUT_CHARS and len(right_body) >= MIN_INPUT_CHARS and len(left_body) <= MAX_SINGLE_CHUNK_CHARS and len(right_body) <= MAX_SINGLE_CHUNK_CHARS:
+                chunks[-2] = (left_body, sep_between)
+                chunks[-1] = (right_body, last_sep)
     return chunks
 
 
 def _print_api_error(err: GaibiAPIError) -> None:
     print(f"[改笔云端接口错误] ({err.status} {err.code}) {err.detail}", file=sys.stderr)
+    if err.code == "UPGRADE_REQUIRED":
+        print("  -> 一键原地升级 Skill: python scripts/gaibi_api.py upgrade", file=sys.stderr)
     topup = err.payload.get("topup_url")
     manage = err.payload.get("manage_url")
     web = err.payload.get("web_url")
@@ -569,6 +592,18 @@ def cmd_rewrite(args: argparse.Namespace) -> int:
     stripped_input = raw_text.strip()
     if not stripped_input:
         print("待改写正文为空", file=sys.stderr)
+        return 1
+
+    if len(stripped_input) < MIN_INPUT_CHARS:
+        err_msg = (
+            f"输入正文太短（单次改写至少 {MIN_INPUT_CHARS} 字，当前仅 {len(stripped_input)} 字）。"
+            "过短片段既缺少上下文影响去 AI 味连贯性，又会触发每 100 字保底计费（最低 2 积分）；"
+            "请合并相邻段落至 1,000~3,500 字整块提交，局部几十个字微调请直接使用网页对照台或本地 L0 模式。"
+        )
+        if args.json:
+            print(json.dumps({"ok": False, "code": "TEXT_TOO_SHORT", "detail": err_msg}, ensure_ascii=False, indent=2))
+        else:
+            print(f"[字数不足拦截：TEXT_TOO_SHORT] {err_msg}", file=sys.stderr)
         return 1
 
     short_warning: Optional[str] = None
